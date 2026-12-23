@@ -1,26 +1,67 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/*
+ * Digital Heroes — Boutique Industrial Design System (Tailwind CSS v4)
+ * Inspired by the Digital Heroes PRD palette:
+ *   - Dark navy:      #0D0E1B
+ *   - Off-white base: #F4F0E8
+ *   - Muted green:    #5F8D6A (and deep forest #203230)
+ *   - Warm orange:    #C87A3B
+ */
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-navy: #0d0e1b;
+  --color-navy-soft: #181a2e;
+  --color-cream: #f4f0e8;
+  --color-cream-dark: #e6dfd1;
+  --color-paper: #fbf9f5;
+  --color-forest: #203230;
+  --color-sage: #5f8d6a;
+  --color-sage-soft: #dde7df;
+  --color-accent: #c87a3b;
+  --color-accent-hover: #b1682e;
+  --color-accent-soft: #f2e2d2;
+  --color-ink: #161822;
+  --color-muted: #5a606d;
+
+  --font-sans: var(--font-inter), "Inter", Arial, sans-serif;
+  --font-display: var(--font-space-grotesk), "Space Grotesk", Arial, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+:root {
+  --background: #f4f0e8;
+  --foreground: #161822;
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 body {
-  background: var(--background);
+  background-color: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+}
+
+/* Subtle technical blueprint grid for industrial studio sections */
+.bg-print-grid {
+  background-image:
+    linear-gradient(to right, rgba(13, 14, 27, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(13, 14, 27, 0.06) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.bg-print-grid-dark {
+  background-image:
+    linear-gradient(to right, rgba(244, 240, 232, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(244, 240, 232, 0.05) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+/* Geometric heading utility */
+.font-heading {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
 }
