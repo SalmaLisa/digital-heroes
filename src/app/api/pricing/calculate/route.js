@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { calculateAuthoritativePrice } from "@/lib/pricing";
+import { calculateAuthoritativePrice, FORBIDDEN_PRICE_KEYS } from "@/lib/pricing";
 
 /**
  * POST /api/pricing/calculate
@@ -28,27 +28,6 @@ export async function POST(request) {
       { status: 400 }
     );
   }
-
-  // Reject any attempt to pass client-controlled pricing/discount/tax overrides
-  const FORBIDDEN_PRICE_KEYS = [
-    "price",
-    "basePrice",
-    "base_price",
-    "unitPrice",
-    "unit_price",
-    "total",
-    "totalAmount",
-    "total_amount",
-    "finalTotal",
-    "subtotal",
-    "discount",
-    "discountPercent",
-    "discount_percent",
-    "gst",
-    "gstAmount",
-    "taxRate",
-    "tax_rate",
-  ];
 
   const tamperedKey = FORBIDDEN_PRICE_KEYS.find((key) => key in body);
   if (tamperedKey) {

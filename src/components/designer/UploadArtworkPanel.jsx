@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -16,6 +16,12 @@ import {
   Upload,
 } from "lucide-react";
 import { MAX_ARTWORK_UPLOAD_BYTES } from "@/lib/artwork";
+import {
+  createInitialPreviewState,
+  reducePreviewMediaError,
+  reducePreviewRetry,
+  reducePreviewStreamResult,
+} from "@/lib/artwork-preview";
 
 const ACCEPTED_EXTENSIONS = ".png,.jpg,.jpeg,.svg,.pdf,.ai";
 
@@ -33,8 +39,9 @@ function getStreamFallbackUrl(storagePath) {
 
 /**
  * Isolated preview sub-component keyed by `uploadedFile.storagePath`.
- * Handles signed URL resolution, loading indicator, broken-image fallback to
- * the authenticated RLS stream, safe SVG rendering, PDF preview, and retry.
+ * Uses an explicit request-ID state machine (`src/lib/artwork-preview.js`) to
+ * prevent stale async errors/responses, duplicate stream fetches, or revoked
+ * object URLs while supporting PNG, JPEG, safe SVG, and PDF fallback/retry.
  */
 function UploadedFilePreview({ uploadedFile, onClear }) {
   const isPdf = uploadedFile.mimeType === "application/pdf";
@@ -44,83 +51,221 @@ function UploadedFilePreview({ uploadedFile, onClear }) {
     uploadedFile.mimeType === "image/jpeg" ||
     isSvg;
 
-  const fallbackStreamUrl = uploadedFile.storagePath
+  const streamUrl = uploadedFile.storagePath
     ? uploadedFile.streamUrl || getStreamFallbackUrl(uploadedFile.storagePath)
     : "";
 
-  const [previewSrc, setPreviewSrc] = useState(
-    () => uploadedFile.signedUrl || fallbackStreamUrl
+  const [previewState, setPreviewState] = useState(() =>
+    createInitialPreviewState({ ...uploadedFile, streamUrl })
   );
-  const [usedFallback, setUsedFallback] = useState(() => !uploadedFile.signedUrl);
-  const [imageStatus, setImageStatus] = useState(() =>
-    isPdf ? "loaded" : uploadedFile.signedUrl || fallbackStreamUrl ? "loading" : "error"
-  );
-  const [retryCount, setRetryCount] = useState(0);
   const [showInlinePdf, setShowInlinePdf] = useState(true);
 
-  // If no signedUrl was passed initially (e.g. old design or failed signing),
-  // request a fresh signed URL from `/api/artwork/signed-url` on mount/retry.
+  const stateRef = useRef(previewState);
+  const activeAttemptIdRef = useRef(previewState.attemptId);
+  const activeBlobUrlRef = useRef(null);
+  const abortControllerRef = useRef(null);
+  const inFlightAttemptRef = useRef(0);
+  const mountedRef = useRef(true);
+
   useEffect(() => {
-    if (uploadedFile.signedUrl && retryCount === 0) return undefined;
-    if (!uploadedFile.storagePath) return undefined;
+    stateRef.current = previewState;
+  }, [previewState]);
 
-    let active = true;
-
-    async function fetchSignedUrl() {
+  const scheduleRevoke = useCallback((url) => {
+    if (!url) return;
+    // Defer revocation one tick so an unmounting/replacing <img> finishes detaching cleanly
+    setTimeout(() => {
       try {
-        const res = await fetch(
-          `/api/artwork/signed-url?path=${encodeURIComponent(uploadedFile.storagePath)}`
-        );
-        const data = await res.json();
-        if (!active) return;
-
-        if (res.ok && data.ok && data.signedUrl) {
-          setPreviewSrc(data.signedUrl);
-          setUsedFallback(false);
-          if (!isPdf) setImageStatus("loading");
-        } else if (fallbackStreamUrl) {
-          setPreviewSrc(fallbackStreamUrl);
-          setUsedFallback(true);
-          if (!isPdf) setImageStatus("loading");
-        } else {
-          setImageStatus("error");
-        }
+        URL.revokeObjectURL(url);
       } catch {
-        if (!active) return;
-        if (fallbackStreamUrl) {
-          setPreviewSrc(fallbackStreamUrl);
-          setUsedFallback(true);
-          if (!isPdf) setImageStatus("loading");
-        } else {
-          setImageStatus("error");
+        // Ignore already-revoked URL
+      }
+    }, 0);
+  }, []);
+
+  const fetchAuthenticatedStream = useCallback(
+    async (attemptId) => {
+      if (!streamUrl) return;
+      if (inFlightAttemptRef.current === attemptId) return;
+
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      inFlightAttemptRef.current = attemptId;
+
+      try {
+        const res = await fetch(streamUrl, {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+          signal: controller.signal,
+        });
+
+        const contentType = (res.headers.get("content-type") || "").toLowerCase();
+
+        if (!res.ok || contentType.includes("application/json")) {
+          let detail = `HTTP ${res.status}`;
+          try {
+            const errJson = await res.json();
+            if (errJson?.error) detail = `${detail}: ${errJson.error}`;
+          } catch {
+            // Keep HTTP status detail
+          }
+          if (!mountedRef.current || activeAttemptIdRef.current !== attemptId) return;
+
+          setPreviewState((prev) =>
+            reducePreviewStreamResult(prev, {
+              responseAttemptId: attemptId,
+              ok: false,
+              error: detail,
+              isPdf,
+            }).nextState
+          );
+          return;
+        }
+
+        const blob = await res.blob();
+        if (!mountedRef.current || activeAttemptIdRef.current !== attemptId) return;
+
+        if (!blob || blob.size <= 0) {
+          setPreviewState((prev) =>
+            reducePreviewStreamResult(prev, {
+              responseAttemptId: attemptId,
+              ok: false,
+              error: "Received empty artwork stream.",
+              isPdf,
+            }).nextState
+          );
+          return;
+        }
+
+        const safeBlob =
+          blob.type === uploadedFile.mimeType
+            ? blob
+            : new Blob([blob], { type: uploadedFile.mimeType });
+
+        const nextBlobUrl = URL.createObjectURL(safeBlob);
+        if (!mountedRef.current || activeAttemptIdRef.current !== attemptId) {
+          scheduleRevoke(nextBlobUrl);
+          return;
+        }
+
+        const prevBlobUrl = activeBlobUrlRef.current;
+        activeBlobUrlRef.current = nextBlobUrl;
+
+        setPreviewState((prev) => {
+          const applied = reducePreviewStreamResult(prev, {
+            responseAttemptId: attemptId,
+            ok: true,
+            blobUrl: nextBlobUrl,
+            streamUrl,
+            isPdf,
+          });
+          if (!applied.accepted) {
+            scheduleRevoke(nextBlobUrl);
+          }
+          return applied.nextState;
+        });
+
+        if (prevBlobUrl && prevBlobUrl !== nextBlobUrl) {
+          scheduleRevoke(prevBlobUrl);
+        }
+      } catch (err) {
+        if (
+          !mountedRef.current ||
+          err?.name === "AbortError" ||
+          activeAttemptIdRef.current !== attemptId
+        ) {
+          return;
+        }
+        setPreviewState((prev) =>
+          reducePreviewStreamResult(prev, {
+            responseAttemptId: attemptId,
+            ok: false,
+            error: "Unable to reach authenticated artwork preview endpoint.",
+            isPdf,
+          }).nextState
+        );
+      } finally {
+        if (inFlightAttemptRef.current === attemptId) {
+          inFlightAttemptRef.current = 0;
         }
       }
-    }
+    },
+    [streamUrl, uploadedFile.mimeType, isPdf, scheduleRevoke]
+  );
 
-    void fetchSignedUrl();
+  useEffect(() => {
+    mountedRef.current = true;
+    if (stateRef.current.needsStreamFetch && streamUrl) {
+      void fetchAuthenticatedStream(stateRef.current.attemptId);
+    }
     return () => {
-      active = false;
+      mountedRef.current = false;
+      inFlightAttemptRef.current = 0;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      if (activeBlobUrlRef.current) {
+        scheduleRevoke(activeBlobUrlRef.current);
+        activeBlobUrlRef.current = null;
+      }
     };
-  }, [uploadedFile.storagePath, uploadedFile.signedUrl, fallbackStreamUrl, isPdf, retryCount]);
+  }, [fetchAuthenticatedStream, streamUrl, scheduleRevoke]);
 
-  function handleImageError() {
-    // First fallback: switch from external signed URL to authenticated same-origin stream
-    if (!usedFallback && fallbackStreamUrl && previewSrc !== fallbackStreamUrl) {
-      setUsedFallback(true);
-      setPreviewSrc(fallbackStreamUrl);
-      setImageStatus("loading");
-      return;
+  function handleMediaLoad(eventAttemptId) {
+    if (eventAttemptId !== activeAttemptIdRef.current) return;
+    setPreviewState((prev) =>
+      prev.attemptId === eventAttemptId ? { ...prev, status: "loaded", error: "" } : prev
+    );
+  }
+
+  function handleMediaError(eventAttemptId) {
+    if (eventAttemptId !== activeAttemptIdRef.current) return;
+    const { nextState, shouldFetchStream } = reducePreviewMediaError(stateRef.current, {
+      eventAttemptId,
+      hasStreamUrl: Boolean(streamUrl),
+      isPdf,
+    });
+    if (nextState === stateRef.current) return;
+
+    activeAttemptIdRef.current = nextState.attemptId;
+    stateRef.current = nextState;
+    setPreviewState(nextState);
+    if (shouldFetchStream) {
+      void fetchAuthenticatedStream(nextState.attemptId);
     }
-    setImageStatus("error");
   }
 
   function handleRetryPreview() {
-    setUsedFallback(false);
-    if (!isPdf) setImageStatus("loading");
-    setRetryCount((c) => c + 1);
+    inFlightAttemptRef.current = 0;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const prevBlobUrl = activeBlobUrlRef.current;
+    activeBlobUrlRef.current = null;
+
+    const { nextState, shouldFetchStream } = reducePreviewRetry(stateRef.current, {
+      hasStreamUrl: Boolean(streamUrl),
+    });
+    activeAttemptIdRef.current = nextState.attemptId;
+    stateRef.current = nextState;
+    setPreviewState(nextState);
+
+    if (prevBlobUrl) {
+      scheduleRevoke(prevBlobUrl);
+    }
+    if (shouldFetchStream) {
+      void fetchAuthenticatedStream(nextState.attemptId);
+    }
   }
 
   const sizeText = formatFileSize(uploadedFile.sizeBytes);
+  const { previewSrc, openFileHref, status: imageStatus, error: previewError, attemptId } =
+    previewState;
 
   return (
     <div className="rounded-lg border border-sage/40 bg-sage-soft/40 p-4">
@@ -139,9 +284,9 @@ function UploadedFilePreview({ uploadedFile, onClear }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {previewSrc && (
+          {openFileHref && (
             <a
-              href={previewSrc}
+              href={openFileHref}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded border border-navy/20 bg-paper px-3 py-1.5 font-mono text-xs text-navy hover:border-navy/40"
@@ -189,6 +334,9 @@ function UploadedFilePreview({ uploadedFile, onClear }) {
                   The file is safely stored in your private bucket, but the preview could not be
                   rendered.
                 </p>
+                {previewError && (
+                  <p className="mt-1 font-mono text-[11px] text-red-700">{previewError}</p>
+                )}
               </div>
               <button
                 type="button"
@@ -201,16 +349,16 @@ function UploadedFilePreview({ uploadedFile, onClear }) {
             </div>
           ) : (
             previewSrc && (
-              // Both PNG/JPEG and SVG use <img> (HTML <img> never executes embedded SVG scripts)
+              // Keep image mounted with opacity-0 while loading so browsers decode immediately
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                key={`${previewSrc}-${retryCount}`}
+                key={`${attemptId}-${previewSrc}`}
                 src={previewSrc}
                 alt={`Preview of ${uploadedFile.originalName || "uploaded artwork"}`}
-                onLoad={() => setImageStatus("loaded")}
-                onError={handleImageError}
-                className={`mx-auto max-h-80 w-auto object-contain ${
-                  imageStatus === "loading" ? "hidden" : "block"
+                onLoad={() => handleMediaLoad(attemptId)}
+                onError={() => handleMediaError(attemptId)}
+                className={`mx-auto max-h-80 w-auto object-contain transition-opacity ${
+                  imageStatus === "loading" ? "pointer-events-none h-0 opacity-0" : "opacity-100"
                 }`}
               />
             )
@@ -218,7 +366,7 @@ function UploadedFilePreview({ uploadedFile, onClear }) {
         </div>
       )}
 
-      {/* PDF Preview Card + Inline Viewer */}
+      {/* PDF Preview Card + Inline Viewer with Stream Fallback & Retry */}
       {isPdf && (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-cream-dark bg-paper p-3.5 text-xs text-muted">
@@ -230,23 +378,83 @@ function UploadedFilePreview({ uploadedFile, onClear }) {
                 account.
               </span>
             </div>
-            {previewSrc && (
-              <button
-                type="button"
-                onClick={() => setShowInlinePdf((prev) => !prev)}
-                className="font-mono text-[11px] font-semibold text-navy underline underline-offset-4 hover:text-accent"
-              >
-                {showInlinePdf ? "Hide Inline PDF" : "Show Inline PDF"}
-              </button>
-            )}
+            <div className="flex items-center gap-3">
+              {streamUrl && previewState.sourceKind !== "stream" && (
+                <button
+                  type="button"
+                  onClick={handleRetryPreview}
+                  className="font-mono text-[11px] font-semibold text-accent underline underline-offset-4 hover:text-accent-hover"
+                >
+                  Load Stream Fallback
+                </button>
+              )}
+              {(previewSrc || openFileHref) && (
+                <button
+                  type="button"
+                  onClick={() => setShowInlinePdf((prev) => !prev)}
+                  className="font-mono text-[11px] font-semibold text-navy underline underline-offset-4 hover:text-accent"
+                >
+                  {showInlinePdf ? "Hide Inline PDF" : "Show Inline PDF"}
+                </button>
+              )}
+            </div>
           </div>
 
-          {showInlinePdf && previewSrc && (
-            <iframe
-              src={previewSrc}
-              title={`PDF preview for ${uploadedFile.originalName || "uploaded artwork"}`}
-              className="h-80 w-full rounded-md border border-cream-dark bg-white"
-            />
+          {showInlinePdf && (
+            <div className="overflow-hidden rounded-md border border-cream-dark bg-white">
+              {imageStatus === "loading" && (
+                <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted">
+                  <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                  <span>Loading private PDF preview...</span>
+                </div>
+              )}
+
+              {imageStatus === "error" ? (
+                <div className="flex flex-col items-center justify-center gap-3 p-6 text-center">
+                  <AlertCircle className="h-7 w-7 text-red-600" />
+                  <div>
+                    <p className="text-sm font-medium text-navy">
+                      Unable to display inline PDF preview
+                    </p>
+                    {previewError && (
+                      <p className="mt-1 font-mono text-[11px] text-red-700">{previewError}</p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleRetryPreview}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-navy px-3.5 py-1.5 text-xs font-semibold text-cream hover:bg-navy-soft"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Retry Preview
+                    </button>
+                    {openFileHref && (
+                      <a
+                        href={openFileHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded border border-navy/25 bg-paper px-3 py-1.5 font-mono text-xs text-navy hover:border-navy"
+                      >
+                        Open PDF in New Tab
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                previewSrc && (
+                  <iframe
+                    key={`${attemptId}-${previewSrc}`}
+                    src={previewSrc}
+                    onLoad={() => handleMediaLoad(attemptId)}
+                    onError={() => handleMediaError(attemptId)}
+                    title={`PDF preview for ${uploadedFile.originalName || "uploaded artwork"}`}
+                    className="h-80 w-full bg-white"
+                  />
+                )
+              )}
+            </div>
           )}
         </div>
       )}

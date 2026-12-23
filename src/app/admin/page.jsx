@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowRight, Boxes, ClipboardList, Lock, ShieldCheck, Users } from "lucide-react";
 import { requireAdmin } from "@/lib/auth";
 import SignOutButton from "@/components/auth/SignOutButton";
+import AdminOrdersWorkspace from "@/components/admin/AdminOrdersWorkspace";
 
 export const metadata = {
   title: "Admin Production Console",
@@ -20,11 +21,19 @@ async function AdminContent() {
     { count: customersCount },
     { count: ordersCount },
     { count: jobsCount },
+    ordersListRes,
   ] = await Promise.all([
     supabase.from("products").select("id", { count: "exact", head: true }),
     supabase.from("profiles").select("id", { count: "exact", head: true }).eq("role", "customer"),
     supabase.from("orders").select("id", { count: "exact", head: true }),
     supabase.from("production_jobs").select("id", { count: "exact", head: true }),
+    supabase
+      .from("orders")
+      .select(
+        "id, user_id, order_number, currency, total_amount, status, payment_status, created_at, profiles!orders_user_id_fkey(id, full_name, email, company_name), order_items(id, quantity), proofs(id, version, status, created_at), production_jobs(id, production_status, files_unlocked)"
+      )
+      .order("created_at", { ascending: false })
+      .limit(100),
   ]);
 
   return (
@@ -100,6 +109,16 @@ async function AdminContent() {
         </div>
       </div>
 
+      {/* Admin Orders & Proof Queue */}
+      <AdminOrdersWorkspace
+        initialOrders={ordersListRes.data || []}
+        loadError={
+          ordersListRes.error
+            ? "Unable to load administrator orders. Ensure Phases 6 & 7 SQL migrations have been executed."
+            : ""
+        }
+      />
+
       {/* Pipeline Overview */}
       <div className="mt-8 rounded-xl border border-cream-dark bg-paper p-6">
         <div className="flex flex-col justify-between gap-2 border-b border-cream-dark pb-4 sm:flex-row sm:items-center">
@@ -108,8 +127,9 @@ async function AdminContent() {
               Production Pipeline Stages
             </h2>
             <p className="text-sm text-muted">
-              Full order search, proof management, PDF/PNG generation, and CSV variable-data merge
-              will plug directly into this protected console in Phases 7–8.
+              Manage customer orders, inspect private artwork, prepare and review versioned proofs,
+              track customer approvals, generate production files, and process CSV variable-data
+              batches. Production remains locked until the latest proof is approved.
             </p>
           </div>
           <Link

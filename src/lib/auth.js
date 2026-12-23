@@ -20,7 +20,7 @@ export async function getCurrentUser() {
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return { user: null, profile: null, supabase };
+    return { user: null, profile: null, profileError: null, supabase };
   }
 
   const { data: profile, error: profileError } = await supabase
@@ -30,10 +30,19 @@ export async function getCurrentUser() {
     .maybeSingle();
 
   if (profileError) {
-    return { user, profile: null, supabase };
+    console.error("[auth] Failed to query customer profile:", {
+      code: profileError.code || null,
+      message: profileError.message || "Unknown profile query error",
+    });
+    return {
+      user,
+      profile: null,
+      profileError: "Unable to load saved profile details.",
+      supabase,
+    };
   }
 
-  return { user, profile, supabase };
+  return { user, profile, profileError: null, supabase };
 }
 
 /**
@@ -41,14 +50,14 @@ export async function getCurrentUser() {
  * Redirects unauthenticated visitors to `/login` with a validated `next` path.
  */
 export async function requireUser(nextPath = "/dashboard") {
-  const { user, profile, supabase } = await getCurrentUser();
+  const { user, profile, profileError, supabase } = await getCurrentUser();
 
   if (!user) {
     const safeNext = sanitizeNextPath(nextPath, "/dashboard");
     redirect(`/login?next=${encodeURIComponent(safeNext)}`);
   }
 
-  return { user, profile, supabase };
+  return { user, profile, profileError, supabase };
 }
 
 /**
@@ -76,18 +85,19 @@ export async function requireAdmin(nextPath = "/admin") {
  * Returns `{ error: NextResponse }` when unauthorized so callers can `if (error) return error;`.
  */
 export async function requireApiUser() {
-  const { user, profile, supabase } = await getCurrentUser();
+  const { user, profile, profileError, supabase } = await getCurrentUser();
 
   if (!user) {
     return {
       error: NextResponse.json({ error: "Authentication required." }, { status: 401 }),
       user: null,
       profile: null,
+      profileError: null,
       supabase,
     };
   }
 
-  return { error: null, user, profile, supabase };
+  return { error: null, user, profile, profileError, supabase };
 }
 
 /**

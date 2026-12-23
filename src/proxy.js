@@ -57,11 +57,12 @@ export async function proxy(request) {
 
   const { pathname, search } = request.nextUrl;
   const isDashboardRoute = pathname === "/dashboard" || pathname.startsWith("/dashboard/");
+  const isCheckoutRoute = pathname === "/checkout" || pathname.startsWith("/checkout/");
   const isAdminRoute = pathname === "/admin" || pathname.startsWith("/admin/");
   const isAuthPage = pathname === "/login" || pathname === "/register";
 
   // 1. Block unauthenticated visitors from protected routes
-  if (!user && (isDashboardRoute || isAdminRoute)) {
+  if (!user && (isDashboardRoute || isCheckoutRoute || isAdminRoute)) {
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("next", `${pathname}${search}`);
     return redirectWithCookies(loginUrl, supabaseResponse);

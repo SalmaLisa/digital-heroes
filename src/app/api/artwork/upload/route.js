@@ -140,14 +140,18 @@ export async function POST(request) {
   const safeFileName = `${Date.now()}-${crypto.randomUUID()}.${detected.extension}`;
   const storagePath = `${user.id}/${safeFileName}`;
 
+  // Wrap in a typed Blob so @supabase/storage-js sends standard multipart/form-data
+  const uploadBlob = new Blob([bytes], { type: detected.mimeType });
+
   const { error: uploadError } = await supabase.storage
     .from(BUCKET)
-    .upload(storagePath, bytes, {
+    .upload(storagePath, uploadBlob, {
       contentType: detected.mimeType,
       upsert: false,
     });
 
   if (uploadError) {
+    console.error("[artwork/upload] storage.upload failed:", uploadError.message);
     return NextResponse.json(
       {
         ok: false,
@@ -166,6 +170,10 @@ export async function POST(request) {
     .from(BUCKET)
     .createSignedUrl(storagePath, 3600);
 
+  if (signedError) {
+    console.warn("[artwork/upload] createSignedUrl warning:", signedError.message);
+  }
+
   const streamUrl = `/api/artwork/signed-url?path=${encodeURIComponent(storagePath)}&mode=stream`;
 
   return NextResponse.json({
@@ -177,7 +185,9 @@ export async function POST(request) {
       sizeBytes: file.size,
       signedUrl: signedData?.signedUrl || null,
       streamUrl,
-      signedUrlError: signedError ? "Signed URL generation failed; using secure stream fallback." : null,
+      signedUrlError: signedError
+        ? "Signed URL generation failed; using authenticated stream fallback."
+        : null,
     },
   });
 }

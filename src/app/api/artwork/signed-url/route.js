@@ -63,28 +63,48 @@ export async function GET(request) {
       .download(rawPath);
 
     if (downloadError || !fileBlob) {
+      const msg = downloadError?.message || "Missing storage object";
+      console.error("[artwork/signed-url] storage.download failed:", msg);
+      const isPermDenied =
+        /row-level security|permission|unauthorized|forbidden/i.test(msg);
       return NextResponse.json(
-        { ok: false, error: "Artwork file could not be streamed." },
-        { status: 404 }
+        {
+          ok: false,
+          error: isPermDenied
+            ? "Storage access denied for this artwork file."
+            : "Artwork file could not be retrieved from private storage.",
+        },
+        { status: isPermDenied ? 403 : 404 }
       );
     }
 
     const contentType = resolveSafeContentType(fileBlob.type, rawPath);
     const arrayBuffer = await fileBlob.arrayBuffer();
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+      return NextResponse.json(
+        { ok: false, error: "Stored artwork file is empty." },
+        { status: 502 }
+      );
+    }
 
+    const bodyBuffer = new Uint8Array(arrayBuffer);
     const headers = new Headers({
       "Content-Type": contentType,
+      "Content-Length": String(bodyBuffer.byteLength),
       "Content-Disposition": "inline",
       "X-Content-Type-Options": "nosniff",
-      "Cache-Control": "private, max-age=300",
+      "Cache-Control": "private, no-store",
     });
 
     // Prevent any script execution if an SVG is opened directly
     if (contentType === "image/svg+xml") {
-      headers.set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline';");
+      headers.set(
+        "Content-Security-Policy",
+        "sandbox; default-src 'none'; style-src 'unsafe-inline';"
+      );
     }
 
-    return new NextResponse(arrayBuffer, { status: 200, headers });
+    return new NextResponse(bodyBuffer, { status: 200, headers });
   }
 
   // Default: return a 1-hour signed URL plus the authenticated stream URL
@@ -92,6 +112,7 @@ export async function GET(request) {
   const streamUrl = `/api/artwork/signed-url?path=${encodeURIComponent(rawPath)}&mode=stream`;
 
   if (error || !data?.signedUrl) {
+    console.warn("[artwork/signed-url] createSignedUrl warning:", error?.message);
     return NextResponse.json(
       {
         ok: false,

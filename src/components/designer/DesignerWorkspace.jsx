@@ -15,12 +15,14 @@ import {
   Palette,
   Plus,
   Save,
+  ShoppingBag,
   SlidersHorizontal,
   Trash2,
   Upload,
 } from "lucide-react";
 import ArtworkCanvas from "@/components/designer/ArtworkCanvas";
 import UploadArtworkPanel from "@/components/designer/UploadArtworkPanel";
+import { useCart } from "@/components/cart/CartProvider";
 import { formatCurrency, getTaxInclusiveLabel } from "@/lib/config";
 
 export default function DesignerWorkspace({
@@ -34,6 +36,7 @@ export default function DesignerWorkspace({
 }) {
   const router = useRouter();
   const canvasApiRef = useRef(null);
+  const { addItem } = useCart();
 
   const [mode, setMode] = useState(
     initialDesign?.source_type === "upload" ? "upload" : "canvas"
@@ -296,6 +299,33 @@ export default function DesignerWorkspace({
     } finally {
       setDeletingId(null);
     }
+  }
+
+  function handleAddDesignToCart() {
+    if (hasUnsavedChanges || !activeDesignId) {
+      setStatusMessage({
+        type: "error",
+        text: isAuthenticated
+          ? "Please save your artwork design first so it can be attached to your order."
+          : "Please sign in and save your artwork before adding it to checkout.",
+      });
+      return;
+    }
+
+    addItem({
+      productId: configuration.productId,
+      slug: configuration.slug,
+      productName: configuration.productName,
+      widthMm: configuration.widthMm,
+      heightMm: configuration.heightMm,
+      material: configuration.material,
+      orientation: configuration.orientation,
+      quantity: configuration.quantity,
+      designId: activeDesignId,
+      designName: designName.trim() || `${configuration.productName} Design`,
+    });
+
+    router.push("/checkout");
   }
 
   function handleStartBlank() {
@@ -608,17 +638,28 @@ export default function DesignerWorkspace({
           <div className="rounded-xl border border-sage/35 bg-sage-soft/50 p-4 text-xs text-forest">
             <div className="flex items-start gap-2">
               <Info className="mt-0.5 h-4 w-4 shrink-0 text-sage" />
-              <div className="space-y-2">
-                <p className="font-semibold text-navy">Next Step: Checkout (Phase 6)</p>
-                <p className="leading-relaxed">
-                  Saving a design stores your artwork and verified specs — no order has been
-                  placed yet. Checkout and order submission connect in Phase 6.
-                </p>
+              <div className="space-y-3">
+                <div>
+                  <p className="font-semibold text-navy">Next Step: Checkout</p>
+                  <p className="mt-1 leading-relaxed">
+                    Save your design first, then add it directly to your order cart for checkout.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAddDesignToCart}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-navy px-3 py-2 text-xs font-semibold text-cream transition-colors hover:bg-navy-soft"
+                >
+                  <ShoppingBag className="h-3.5 w-3.5 text-accent" />
+                  Add with Design &amp; Checkout
+                </button>
+
                 <Link
-                  href="/dashboard"
+                  href="/checkout"
                   className="inline-flex items-center gap-1 font-semibold text-navy hover:text-accent"
                 >
-                  Go to Dashboard
+                  Open Order Cart
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </div>

@@ -11,10 +11,12 @@ import {
   Layers,
   Loader2,
   Maximize2,
+  ShoppingBag,
   Sparkles,
   Tag,
 } from "lucide-react";
 import { formatCurrency, getTaxInclusiveLabel } from "@/lib/config";
+import { useCart } from "@/components/cart/CartProvider";
 
 const QUANTITY_PRESETS = [1, 25, 50, 100, 250, 500];
 
@@ -64,7 +66,9 @@ export default function ProductConfigurator({ product, initialPricing }) {
   const [pricing, setPricing] = useState(initialPricing);
   const [isCalculating, setIsCalculating] = useState(false);
   const [serverError, setServerError] = useState("");
+  const [addedToCart, setAddedToCart] = useState(false);
   const isFirstRender = useRef(true);
+  const { addItem, itemCount } = useCart();
 
   const parsedWidth = Number(widthInput);
   const parsedHeight = Number(heightInput);
@@ -241,6 +245,21 @@ export default function ProductConfigurator({ product, initialPricing }) {
 
   const activeError = validationError || serverError;
   const { breakdown, nextTier, tiers } = pricing;
+
+  function handleAddToCart() {
+    if (activeError || isCalculating) return;
+    addItem({
+      productId: product.id,
+      slug: product.slug,
+      productName: product.name,
+      widthMm: pricing.configuration.widthMm,
+      heightMm: pricing.configuration.heightMm,
+      material: pricing.configuration.material,
+      orientation: pricing.configuration.orientation,
+      quantity: pricing.configuration.quantity,
+    });
+    setAddedToCart(true);
+  }
 
   const designerQuery = new URLSearchParams({
     product: product.slug,
@@ -679,21 +698,48 @@ export default function ProductConfigurator({ product, initialPricing }) {
                   Fix validation error to continue
                 </span>
               ) : (
-                <Link
-                  href={`/designer?${designerQuery}`}
-                  className="flex w-full items-center justify-center gap-2 rounded-md bg-accent px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-accent-hover"
-                >
-                  Continue to Artwork Designer
-                  <ArrowRight className="h-4 w-4" />
-                </Link>
+                <>
+                  <Link
+                    href={`/designer?${designerQuery}`}
+                    className="flex w-full items-center justify-center gap-2 rounded-md bg-accent px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-accent-hover"
+                  >
+                    Continue to Artwork Designer
+                    <ArrowRight className="h-4 w-4" />
+                  </Link>
+
+                  <button
+                    type="button"
+                    disabled={isCalculating}
+                    onClick={handleAddToCart}
+                    className="flex w-full items-center justify-center gap-2 rounded-md border border-navy/20 bg-cream px-5 py-2.5 text-sm font-semibold text-navy transition-colors hover:border-navy/40 hover:bg-cream-dark/60 disabled:opacity-60"
+                  >
+                    <ShoppingBag className="h-4 w-4 text-accent" />
+                    Add to Order Cart
+                  </button>
+
+                  {(addedToCart || itemCount > 0) && (
+                    <div className="flex items-center justify-between rounded-lg border border-sage/40 bg-sage-soft/60 px-3.5 py-2.5 text-xs text-forest">
+                      <span>
+                        {addedToCart
+                          ? "Added to your order cart."
+                          : `${itemCount} item${itemCount === 1 ? "" : "s"} in your order cart.`}
+                      </span>
+                      <Link
+                        href="/checkout"
+                        className="font-semibold text-navy underline underline-offset-4 hover:text-accent"
+                      >
+                        Go to Checkout →
+                      </Link>
+                    </div>
+                  )}
+                </>
               )}
 
               <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-muted">
                 <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sage" />
                 <span>
-                  Next step: design or upload artwork inside the print-safe zone (Phase 5), then
-                  place your order at checkout (Phase 6). Prices are recalculated server-side on
-                  order creation.
+                  Design or upload artwork first, or add directly to your order cart. Final
+                  totals are always recalculated on the server when you submit your order.
                 </span>
               </p>
             </div>

@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, Menu, Printer, ShieldCheck, X } from "lucide-react";
+import { LayoutDashboard, Menu, Printer, ShieldCheck, ShoppingBag, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import SignOutButton from "@/components/auth/SignOutButton";
+import { useCart } from "@/components/cart/CartProvider";
 
 const NAV_LINKS = [
   { href: "/", label: "Home" },
@@ -19,6 +20,7 @@ export default function Navbar() {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [authUser, setAuthUser] = useState(null);
+  const { itemCount } = useCart();
 
   useEffect(() => {
     let active = true;
@@ -129,6 +131,20 @@ export default function Navbar() {
 
         {/* Desktop Actions */}
         <div className="hidden items-center gap-2.5 md:flex">
+          <Link
+            href="/checkout"
+            prefetch={false}
+            className="relative inline-flex items-center gap-1.5 rounded-md border border-cream-dark bg-paper px-3 py-2 text-sm font-medium text-navy transition-colors hover:border-navy/35"
+            aria-label={`Order cart with ${itemCount} items`}
+          >
+            <ShoppingBag className="h-4 w-4 text-accent" />
+            <span>Order</span>
+            {itemCount > 0 && (
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 font-mono text-[11px] font-bold text-white">
+                {itemCount}
+              </span>
+            )}
+          </Link>
           {authUser ? (
             <>
               <Link
@@ -190,6 +206,15 @@ export default function Navbar() {
               </Link>
             ))}
             <div className="mt-3 flex flex-col gap-2 border-t border-cream-dark pt-3">
+              <Link
+                href="/checkout"
+                prefetch={false}
+                onClick={() => setMobileOpen(false)}
+                className="inline-flex items-center justify-center gap-2 rounded-md border border-cream-dark bg-cream px-3 py-2.5 text-sm font-medium text-navy"
+              >
+                <ShoppingBag className="h-4 w-4 text-accent" />
+                <span>Order Cart ({itemCount})</span>
+              </Link>
               {authUser ? (
                 <>
                   <Link

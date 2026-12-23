@@ -35,6 +35,38 @@ export const ROUNDING_POLICY = {
   currencyCode: COMMERCE_CONFIG.currencyCode,
 };
 
+export const MAX_ORDER_ITEMS = 25;
+
+/**
+ * Client-supplied fields that MUST NEVER be trusted or accepted by pricing,
+ * cart quote, or order submission endpoints.
+ */
+export const FORBIDDEN_PRICE_KEYS = [
+  "price",
+  "basePrice",
+  "base_price",
+  "unitPrice",
+  "unit_price",
+  "total",
+  "totalAmount",
+  "total_amount",
+  "finalTotal",
+  "lineTotal",
+  "line_total",
+  "subtotal",
+  "discount",
+  "discountPercent",
+  "discount_percent",
+  "discountTotal",
+  "discount_total",
+  "gst",
+  "gstAmount",
+  "taxTotal",
+  "tax_total",
+  "taxRate",
+  "tax_rate",
+];
+
 const MAX_QUANTITY = 100000;
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -51,19 +83,23 @@ function fromPaise(paise) {
 
 /**
  * Normalizes `product.materials` JSONB into `[{ name, multiplier }]`.
+ * Flags invalid/non-positive/unreasonably large multipliers (>100) so callers
+ * never silently fall back to 1.0 on corrupt material configuration.
  */
 export function normalizeMaterials(rawMaterials) {
   if (!Array.isArray(rawMaterials)) return [];
   return rawMaterials
     .map((item) => {
       if (typeof item === "string") {
-        return { name: item, multiplier: 1 };
+        return { name: item, multiplier: 1, invalidMultiplier: false };
       }
       if (item && typeof item.name === "string") {
         const mult = Number(item.multiplier);
+        const isValid = Number.isFinite(mult) && mult > 0 && mult <= 100;
         return {
           name: item.name,
-          multiplier: Number.isFinite(mult) && mult > 0 ? mult : 1,
+          multiplier: isValid ? mult : null,
+          invalidMultiplier: !isValid,
         };
       }
       return null;
@@ -158,13 +194,26 @@ export function calculatePriceFromProduct({ product, pricingRules = [], input = 
   const matchedMaterial =
     materials.length > 0
       ? materials.find((m) => m.name === requestedMaterial)
-      : { name: "Standard", multiplier: 1 };
+      : { name: "Standard", multiplier: 1, invalidMultiplier: false };
 
   if (!matchedMaterial) {
     return {
       ok: false,
       status: 400,
       error: `Invalid material "${requestedMaterial}" for ${product.name}.`,
+    };
+  }
+
+  if (
+    matchedMaterial.invalidMultiplier ||
+    !Number.isFinite(matchedMaterial.multiplier) ||
+    matchedMaterial.multiplier <= 0 ||
+    matchedMaterial.multiplier > 100
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Product material multiplier configuration for "${matchedMaterial.name}" is invalid.`,
     };
   }
 
@@ -420,4 +469,83 @@ export async function calculateAuthoritativePrice({
       quantity,
     },
   });
+}
+
+/**
+ * Server-side multi-item order pricing calculator.
+ * Reuses `calculateAuthoritativePrice()` for each line item and computes exact
+ * integer-paise aggregate totals so `subtotal + gstAmount === finalTotal`.
+ */
+export async function calculateOrderPricingFromItems(items = []) {
+  if (!Array.isArray(items) || items.length < 1 || items.length > MAX_ORDER_ITEMS) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Order must contain between 1 and ${MAX_ORDER_ITEMS} line items.`,
+    };
+  }
+
+  const pricedItems = [];
+  let orderGrossPaise = 0;
+  let orderDiscountPaise = 0;
+  let orderSubtotalPaise = 0;
+
+  for (let i = 0; i < items.length; i += 1) {
+    const rawItem = items[i];
+    if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
+      return { ok: false, status: 400, error: `Invalid item at position ${i + 1}.` };
+    }
+
+    const calc = await calculateAuthoritativePrice({
+      productId: rawItem.productId,
+      slug: rawItem.slug,
+      widthMm: rawItem.widthMm,
+      heightMm: rawItem.heightMm,
+      material: rawItem.material,
+      orientation: rawItem.orientation,
+      quantity: rawItem.quantity,
+    });
+
+    if (!calc.ok) {
+      return {
+        ok: false,
+        status: calc.status || 400,
+        error: `Item ${i + 1}: ${calc.error}`,
+      };
+    }
+
+    const { pricing } = calc;
+    orderGrossPaise += toPaise(pricing.breakdown.grossSubtotal);
+    orderDiscountPaise += toPaise(pricing.breakdown.volumeDiscount);
+    orderSubtotalPaise += toPaise(pricing.breakdown.subtotal);
+
+    pricedItems.push({
+      cartItemId: typeof rawItem.cartItemId === "string" ? rawItem.cartItemId : null,
+      designId: typeof rawItem.designId === "string" && rawItem.designId.trim() ? rawItem.designId.trim() : null,
+      pricing,
+    });
+  }
+
+  const taxRate = Number(COMMERCE_CONFIG.taxRate) || 0.18;
+  const taxRateBps = Math.round(taxRate * 10000);
+  const orderGstPaise = Math.round((orderSubtotalPaise * taxRateBps) / 10000);
+  const orderTotalPaise = orderSubtotalPaise + orderGstPaise;
+
+  return {
+    ok: true,
+    status: 200,
+    items: pricedItems,
+    summary: {
+      currency: COMMERCE_CONFIG.currencyCode,
+      taxLabel: COMMERCE_CONFIG.taxLabel,
+      taxRate,
+      taxRatePercent: Math.round(taxRate * 100),
+      itemCount: pricedItems.length,
+      grossSubtotal: fromPaise(orderGrossPaise),
+      discountTotal: fromPaise(orderDiscountPaise),
+      subtotal: fromPaise(orderSubtotalPaise),
+      gstAmount: fromPaise(orderGstPaise),
+      finalTotal: fromPaise(orderTotalPaise),
+    },
+  };
 }
